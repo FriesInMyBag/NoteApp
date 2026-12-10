@@ -1,189 +1,183 @@
 package com.example.noteapp
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
 fun BoardScreen(
-    notes: List<StickyNote>,
-    onAdd: () -> Unit,
+    notes: SnapshotStateList<Note>,
     onOpen: (String) -> Unit,
-    onMove: (String, Float, Float) -> Unit,
-    onResize: (String, Float, Float) -> Unit,
-    onCommit: (String) -> Unit
+    onCreate: () -> Unit
 ) {
+    val context = LocalContext.current
+    val density = LocalDensity.current.density
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
 
-    Box(Modifier.fillMaxSize()) {
+    Scaffold(
+        containerColor = White,
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = onCreate,
+                containerColor = Orange,
+                contentColor = White,
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Text("+", style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
+            }
+        }
+    ) { padding ->
         Box(
             Modifier
                 .fillMaxSize()
+                .padding(padding)
                 .horizontalScroll(hScroll)
                 .verticalScroll(vScroll)
         ) {
-            // The dotted board. Notes are children, so they scroll with it.
-            Box(
-                Modifier
-                    .size(BOARD_W.dp, BOARD_H.dp)
-                    .background(Color.White)
-                    .drawBehind {
-                        val step = 28.dp.toPx()
-                        val radius = 2.dp.toPx()
-                        var x = step / 2
-                        while (x < size.width) {
-                            var y = step / 2
-                            while (y < size.height) {
-                                drawCircle(Orange, radius, Offset(x, y))
-                                y += step
-                            }
-                            x += step
-                        }
-                    }
-            ) {
+            Box(Modifier.size(BOARD_W.dp, BOARD_H.dp)) {
+                DotBackground()
+
                 notes.forEach { note ->
                     StickyNoteCard(
                         note = note,
-                        onOpen = { onOpen(note.id) },
-                        onMove = { dx, dy -> onMove(note.id, dx, dy) },
-                        onResize = { dw, dh -> onResize(note.id, dw, dh) },
-                        onCommit = { onCommit(note.id) }
+                        density = density,
+                        onMove = { dx, dy ->
+                            updateNote(notes, note.id) {
+                                it.copy(
+                                    x = (it.x + dx).coerceIn(0f, BOARD_W - it.width),
+                                    y = (it.y + dy).coerceIn(0f, BOARD_H - it.height)
+                                )
+                            }
+                        },
+                        onResize = { dw, dh ->
+                            updateNote(notes, note.id) {
+                                it.copy(
+                                    width = (it.width + dw).coerceIn(160f, 900f),
+                                    height = (it.height + dh).coerceIn(160f, 1200f)
+                                )
+                            }
+                        },
+                        onDragEnd = {
+                            notes.find { it.id == note.id }?.let { NoteRepository.save(context, it) }
+                        },
+                        onOpen = { onOpen(note.id) }
                     )
                 }
             }
         }
+    }
+}
 
-        FloatingActionButton(
-            onClick = onAdd,
-            containerColor = Orange,
-            contentColor = Color.Black,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-        ) {
-            Text("+", fontSize = 28.sp)
+private fun updateNote(notes: SnapshotStateList<Note>, id: String, transform: (Note) -> Note) {
+    val i = notes.indexOfFirst { it.id == id }
+    if (i >= 0) notes[i] = transform(notes[i])
+}
+
+@Composable
+private fun DotBackground() {
+    Canvas(Modifier.matchParentSize()) {
+        val step = 60.dp.toPx()
+        val radius = 3.dp.toPx()
+        var y = step / 2
+        while (y < size.height) {
+            var x = step / 2
+            while (x < size.width) {
+                drawCircle(Orange, radius = radius, center = Offset(x, y))
+                x += step
+            }
+            y += step
         }
     }
 }
 
 @Composable
-fun StickyNoteCard(
-    note: StickyNote,
-    onOpen: () -> Unit,
+private fun StickyNoteCard(
+    note: Note,
+    density: Float,
     onMove: (Float, Float) -> Unit,
     onResize: (Float, Float) -> Unit,
-    onCommit: () -> Unit
+    onDragEnd: () -> Unit,
+    onOpen: () -> Unit
 ) {
-    val density = LocalDensity.current.density
+    val shape = RoundedCornerShape(24.dp)
+    val firstPage = note.pages.firstOrNull().orEmpty()
+    val title = firstPage.lineSequence().firstOrNull()?.take(30)?.ifBlank { "Untitled" } ?: "Untitled"
 
     Box(
         Modifier
             .offset(note.x.dp, note.y.dp)
             .size(note.width.dp, note.height.dp)
-            .shadow(4.dp)
-            .background(Color.White)
-            .border(2.dp, Orange)
+            .shadow(8.dp, shape)
+            .clip(shape)
+            .background(White)
+            .border(2.dp, Orange, shape)
     ) {
         Column(Modifier.fillMaxSize()) {
-            // Header: drag to move, tap to open
+            // Header: drag this bar to move the note
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(34.dp)
                     .background(Orange)
-                    .pointerInput(note.id) {
-                        detectDragGestures(
-                            onDragEnd = { onCommit() },
-                            onDragCancel = { onCommit() }
-                        ) { change, drag ->
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .pointerInput(Unit) {
+                        detectDragGestures(onDragEnd = { onDragEnd() }) { change, drag ->
                             change.consume()
                             onMove(drag.x / density, drag.y / density)
                         }
                     }
-                    .clickable { onOpen() },
-                contentAlignment = Alignment.CenterStart
             ) {
                 Text(
-                    text = note.title,
-                    color = Color.Black,
-                    fontWeight = FontWeight.Bold,
+                    text = title,
+                    color = White,
+                    fontSize = 16.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp)
-                )
-            }
-
-            // Body: preview of the first page, black serif text
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .clickable { onOpen() }
-                    .padding(8.dp)
-            ) {
-                Text(
-                    text = note.pages.firstOrNull().orEmpty().ifBlank { "Empty note" },
-                    color = Color.Black,
-                    fontFamily = FontFamily.Serif,
-                    fontSize = 14.sp,
                     overflow = TextOverflow.Ellipsis
                 )
             }
+
+            // Body: tap to open the book editor
+            Text(
+                text = firstPage.take(200),
+                color = Black,
+                fontSize = 14.sp,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpen)
+                    .padding(14.dp),
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
-        // Resize handle in the bottom-right corner
+        // Resize handle, bottom-right corner
         Box(
             Modifier
                 .align(Alignment.BottomEnd)
-                .size(24.dp)
-                .pointerInput(note.id) {
-                    detectDragGestures(
-                        onDragEnd = { onCommit() },
-                        onDragCancel = { onCommit() }
-                    ) { change, drag ->
+                .size(30.dp)
+                .pointerInput(Unit) {
+                    detectDragGestures(onDragEnd = { onDragEnd() }) { change, drag ->
                         change.consume()
                         onResize(drag.x / density, drag.y / density)
                     }
-                }
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                drawLine(
-                    color = Orange,
-                    start = Offset(size.width, size.height * 0.4f),
-                    end = Offset(size.width * 0.4f, size.height),
-                    strokeWidth = 3f
-                )
-                drawLine(
-                    color = Orange,
-                    start = Offset(size.width, size.height * 0.7f),
-                    end = Offset(size.width * 0.7f, size.height),
-                    strokeWidth = 3f
-                )
-            }
-        }
-    }
-}
-
+                },
+            contentAlignment =
+ 
