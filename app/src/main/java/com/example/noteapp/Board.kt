@@ -37,9 +37,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-const val BOARD_W = 3000f
-const val BOARD_H = 4000f
-
 private const val DOT_SPACING_DP = 40f
 private const val DOT_RADIUS_DP = 3f
 private const val MIN_NOTE_W = 160f
