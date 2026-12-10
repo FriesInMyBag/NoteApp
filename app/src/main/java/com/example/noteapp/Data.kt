@@ -43,6 +43,9 @@ interface NoteDao {
     @Update
     suspend fun update(note: NoteEntity)
 
+    @Query("DELETE FROM notes WHERE id = :id")
+    suspend fun deleteNoteById(id: Long)
+
     // Boxes
     @Query("SELECT * FROM boxes WHERE noteId = :noteId")
     fun observeBoxes(noteId: Long): Flow<List<BoxEntity>>
@@ -55,6 +58,9 @@ interface NoteDao {
 
     @Delete
     suspend fun deleteBox(box: BoxEntity)
+
+    @Query("DELETE FROM boxes WHERE noteId = :noteId")
+    suspend fun deleteBoxesForNote(noteId: Long)
 }
 
 // Adds the boxes table without deleting existing notes
@@ -94,3 +100,4 @@ abstract class AppDatabase : RoomDatabase() {
             }
     }
 }
+ 
