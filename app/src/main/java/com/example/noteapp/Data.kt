@@ -4,16 +4,55 @@ import android.content.Context
 import androidx.room.*
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 
-const val MAX_CHARS = 10_000
+const val MAX_CHARS = 10_000          // characters per page
+const val MAX_PAGES_PER_NOTE = 300    // pages allowed per note
+
+// Splits text into pages of at most MAX_CHARS characters.
+// Avoids cutting an emoji (surrogate pair) across two pages.
+fun splitIntoPages(text: String): List<String> {
+    if (text.length <= MAX_CHARS) return listOf(text)
+    val pages = mutableListOf<String>()
+    var start = 0
+    while (start < text.length) {
+        var end = minOf(start + MAX_CHARS, text.length)
+        if (end < text.length && text[end - 1].isHighSurrogate()) end--
+        pages += text.substring(start, end)
+        start = end
+    }
+    return pages
+}
+
+// Stroke points are stored as "x,y x,y x,y" relative to the box, in dp.
+fun encodePoints(points: List<Pair<Float, Float>>): String =
+    points.joinToString(" ") { "${it.first},${it.second}" }
+
+fun decodePoints(encoded: String): List<Pair<Float, Float>> =
+    encoded.split(" ").filter { it.isNotBlank() }.map {
+        val (x, y) = it.split(",")
+        x.toFloat() to y.toFloat()
+    }
 
 @Entity(tableName = "notes")
 data class NoteEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String = "",
-    val body: String = "",
+    val body: String = "",          // legacy column, no longer written; content lives in PageEntity
     val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "pages",
+    indices = [Index(value = ["noteId", "pageIndex"], unique = true)]
+)
+data class PageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val noteId: Long,
+    val pageIndex: Int,
+    val body: String = ""
 )
 
 // A box sits on a note's page. x, y, width and height are in dp.
@@ -28,39 +67,98 @@ data class BoxEntity(
     val text: String = ""
 )
 
+// One freehand stroke drawn inside a box.
+@Entity(tableName = "strokes")
+data class StrokeEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val boxId: Long,
+    val points: String = ""
+)
+
 @Dao
-interface NoteDao {
+abstract class NoteDao {
     // Notes
     @Query("SELECT * FROM notes ORDER BY updatedAt DESC")
-    fun observeAll(): Flow<List<NoteEntity>>
+    abstract fun observeAll(): Flow<List<NoteEntity>>
 
     @Query("SELECT * FROM notes WHERE id = :id")
-    suspend fun getById(id: Long): NoteEntity?
+    abstract suspend fun getById(id: Long): NoteEntity?
 
     @Insert
-    suspend fun insert(note: NoteEntity): Long
+    abstract suspend fun insert(note: NoteEntity): Long
 
     @Update
-    suspend fun update(note: NoteEntity)
+    abstract suspend fun update(note: NoteEntity)
 
     @Query("DELETE FROM notes WHERE id = :id")
-    suspend fun deleteNoteById(id: Long)
+    abstract suspend fun deleteNoteById(id: Long)
+
+    // Pages
+    @Query("SELECT * FROM pages WHERE noteId = :noteId ORDER BY pageIndex")
+    abstract fun observePages(noteId: Long): Flow<List<PageEntity>>
+
+    @Insert
+    abstract suspend fun insertPages(pages: List<PageEntity>)
+
+    @Query("DELETE FROM pages WHERE noteId = :noteId")
+    abstract suspend fun deletePagesForNote(noteId: Long)
+
+    // Replaces all pages of a note in one transaction.
+    @Transaction
+    open suspend fun replacePages(noteId: Long, texts: List<String>) {
+        require(texts.size <= MAX_PAGES_PER_NOTE) {
+            "A note can have at most $MAX_PAGES_PER_NOTE pages"
+        }
+        deletePagesForNote(noteId)
+        insertPages(texts.mapIndexed { i, text ->
+            PageEntity(noteId = noteId, pageIndex = i, body = text)
+        })
+    }
 
     // Boxes
     @Query("SELECT * FROM boxes WHERE noteId = :noteId")
-    fun observeBoxes(noteId: Long): Flow<List<BoxEntity>>
+    abstract fun observeBoxes(noteId: Long): Flow<List<BoxEntity>>
 
     @Insert
-    suspend fun insertBox(box: BoxEntity): Long
+    abstract suspend fun insertBox(box: BoxEntity): Long
 
     @Update
-    suspend fun updateBox(box: BoxEntity)
+    abstract suspend fun updateBox(box: BoxEntity)
 
-    @Delete
-    suspend fun deleteBox(box: BoxEntity)
+    @Query("DELETE FROM boxes WHERE id = :boxId")
+    abstract suspend fun deleteBoxById(boxId: Long)
 
     @Query("DELETE FROM boxes WHERE noteId = :noteId")
-    suspend fun deleteBoxesForNote(noteId: Long)
+    abstract suspend fun deleteBoxesForNote(noteId: Long)
+
+    // Strokes
+    @Query("SELECT * FROM strokes WHERE boxId = :boxId")
+    abstract fun observeStrokes(boxId: Long): Flow<List<StrokeEntity>>
+
+    @Insert
+    abstract suspend fun insertStroke(stroke: StrokeEntity): Long
+
+    @Query("DELETE FROM strokes WHERE boxId = :boxId")
+    abstract suspend fun deleteStrokesForBox(boxId: Long)
+
+    @Query("DELETE FROM strokes WHERE boxId IN (SELECT id FROM boxes WHERE noteId = :noteId)")
+    abstract suspend fun deleteStrokesForNote(noteId: Long)
+
+    // Full deletion. Each runs in one transaction, so nothing is left half-deleted.
+    @Transaction
+    open suspend fun deleteBoxCompletely(boxId: Long) {
+        deleteStrokesForBox(boxId)
+        deleteBoxById(boxId)
+    }
+
+    // Strokes go first because they are found through the boxes.
+    @Transaction
+    open suspend fun deleteNoteCompletely(noteId: Long) {
+        deleteStrokesForNote(noteId)
+        deleteBoxesForNote(noteId)
+        deletePagesForNote(noteId)
+        deleteNoteById(noteId)
+    }
 }
 
 // Adds the boxes table without deleting existing notes
@@ -79,9 +177,50 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
-@Database(entities = [NoteEntity::class, BoxEntity::class], version = 2, exportSchema = false)
+// Adds pages and strokes, and moves each existing note body into page 0
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `pages` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`noteId` INTEGER NOT NULL, " +
+                "`pageIndex` INTEGER NOT NULL, " +
+                "`body` TEXT NOT NULL)"
+        )
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_pages_noteId_pageIndex` " +
+                "ON `pages` (`noteId`, `pageIndex`)"
+        )
+        db.execSQL("INSERT INTO pages (noteId, pageIndex, body) SELECT id, 0, body FROM notes")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `strokes` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`boxId` INTEGER NOT NULL, " +
+                "`points` TEXT NOT NULL)"
+        )
+    }
+}
+
+@Database(
+    entities = [NoteEntity::class, PageEntity::class, BoxEntity::class, StrokeEntity::class],
+    version = 3,
+    exportSchema = false
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
+
+    // Deletes a note and its content, then shrinks the database file so
+    // the removed data is not left behind.
+    suspend fun deleteNote(noteId: Long) = withContext(Dispatchers.IO) {
+        noteDao().deleteNoteCompletely(noteId)
+        compactStorage()
+    }
+
+    fun compactStorage() {
+        val db = openHelper.writableDatabase
+        db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+        db.execSQL("VACUUM")
+    }
 
     companion object {
         @Volatile
@@ -94,10 +233,16 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "notes.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addCallback(object : RoomDatabase.Callback() {
+                        override fun onOpen(db: SupportSQLiteDatabase) {
+                            super.onOpen(db)
+                            // Overwrites deleted rows instead of leaving them in free pages
+                            db.execSQL("PRAGMA secure_delete = ON")
+                        }
+                    })
                     .build()
                     .also { instance = it }
             }
     }
 }
- 
