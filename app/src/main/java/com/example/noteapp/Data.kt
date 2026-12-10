@@ -1,5 +1,5 @@
 package com.example.noteapp
-
+ 
 import android.content.Context
 import androidx.room.*
 import androidx.room.migration.Migration
@@ -7,10 +7,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
-
+ 
 const val MAX_CHARS = 10_000          // characters per page
 const val MAX_PAGES_PER_NOTE = 300    // pages allowed per note
-
+ 
 // Splits text into pages of at most MAX_CHARS characters.
 // Avoids cutting an emoji (surrogate pair) across two pages.
 fun splitIntoPages(text: String): List<String> {
@@ -25,17 +25,17 @@ fun splitIntoPages(text: String): List<String> {
     }
     return pages
 }
-
+ 
 // Stroke points are stored as "x,y x,y x,y" relative to the box, in dp.
 fun encodePoints(points: List<Pair<Float, Float>>): String =
     points.joinToString(" ") { "${it.first},${it.second}" }
-
+ 
 fun decodePoints(encoded: String): List<Pair<Float, Float>> =
     encoded.split(" ").filter { it.isNotBlank() }.map {
         val (x, y) = it.split(",")
         x.toFloat() to y.toFloat()
     }
-
+ 
 @Entity(tableName = "notes")
 data class NoteEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -43,7 +43,7 @@ data class NoteEntity(
     val body: String = "",          // legacy column, no longer written; content lives in PageEntity
     val updatedAt: Long = System.currentTimeMillis()
 )
-
+ 
 @Entity(
     tableName = "pages",
     indices = [Index(value = ["noteId", "pageIndex"], unique = true)]
@@ -54,7 +54,7 @@ data class PageEntity(
     val pageIndex: Int,
     val body: String = ""
 )
-
+ 
 // A box sits on a note's page. x, y, width and height are in dp.
 @Entity(tableName = "boxes")
 data class BoxEntity(
@@ -66,7 +66,7 @@ data class BoxEntity(
     val height: Float = 140f,
     val text: String = ""
 )
-
+ 
 // One freehand stroke drawn inside a box.
 @Entity(tableName = "strokes")
 data class StrokeEntity(
@@ -74,105 +74,96 @@ data class StrokeEntity(
     val boxId: Long,
     val points: String = ""
 )
-
+ 
 @Dao
 abstract class NoteDao {
     // Notes
     @Query("SELECT * FROM notes ORDER BY updatedAt DESC")
     abstract fun observeAll(): Flow<List<NoteEntity>>
-
+ 
     @Query("SELECT * FROM notes WHERE id = :id")
     abstract suspend fun getById(id: Long): NoteEntity?
-
+ 
     @Insert
     abstract suspend fun insert(note: NoteEntity): Long
-
+ 
     @Update
     abstract suspend fun update(note: NoteEntity)
-
+ 
+    // Updates the title and the last-edited time of a note
+    @Query("UPDATE notes SET title = :title, updatedAt = :updatedAt WHERE id = :noteId")
+    abstract suspend fun touchNote(noteId: Long, title: String, updatedAt: Long)
+ 
     @Query("DELETE FROM notes WHERE id = :id")
     abstract suspend fun deleteNoteById(id: Long)
-
+ 
     // Pages
     @Query("SELECT * FROM pages WHERE noteId = :noteId ORDER BY pageIndex")
     abstract fun observePages(noteId: Long): Flow<List<PageEntity>>
-
-    @Insert
-    abstract suspend fun insertPages(pages: List<PageEntity>)
-
-    @Query("DELETE FROM pages WHERE noteId = :noteId")
-    abstract suspend fun deletePagesForNote(noteId: Long)
-
-        // Extra page helpers
+ 
+    // Page 0 of every note, used for the note list preview
     @Query("SELECT * FROM pages WHERE pageIndex = 0")
     abstract fun observeFirstPages(): Flow<List<PageEntity>>
-
-    @Update
-    abstract suspend fun updatePage(page: PageEntity)
-
+ 
     @Query("SELECT COUNT(*) FROM pages WHERE noteId = :noteId")
     abstract suspend fun pageCount(noteId: Long): Int
-
-    @Query("UPDATE notes SET updatedAt = :time WHERE id = :noteId")
-    abstract suspend fun touchNote(noteId: Long, time: Long)
-
-    // Adds a blank page at the end. Returns false if the note is already at the limit.
+ 
+    @Insert
+    abstract suspend fun insertPage(page: PageEntity): Long
+ 
+    // Saves the text of one page
+    @Update
+    abstract suspend fun updatePage(page: PageEntity)
+ 
+    @Query("DELETE FROM pages WHERE noteId = :noteId")
+    abstract suspend fun deletePagesForNote(noteId: Long)
+ 
+    // Adds an empty page at the end of a note.
+    // Returns the new page index, or null when the note already has MAX_PAGES_PER_NOTE pages.
     @Transaction
-    open suspend fun addPage(noteId: Long): Boolean {
+    open suspend fun addPage(noteId: Long): Int? {
         val count = pageCount(noteId)
-        if (count >= MAX_PAGES_PER_NOTE) return false
-        insertPages(listOf(PageEntity(noteId = noteId, pageIndex = count)))
-        return true
+        if (count >= MAX_PAGES_PER_NOTE) return null
+        insertPage(PageEntity(noteId = noteId, pageIndex = count, body = ""))
+        return count
     }
-
-    // Replaces all pages of a note in one transaction.
-    @Transaction
-    open suspend fun replacePages(noteId: Long, texts: List<String>) {
-        require(texts.size <= MAX_PAGES_PER_NOTE) {
-            "A note can have at most $MAX_PAGES_PER_NOTE pages"
-        }
-        deletePagesForNote(noteId)
-        insertPages(texts.mapIndexed { i, text ->
-            PageEntity(noteId = noteId, pageIndex = i, body = text)
-        })
-    }
-
+ 
     // Boxes
     @Query("SELECT * FROM boxes WHERE noteId = :noteId")
     abstract fun observeBoxes(noteId: Long): Flow<List<BoxEntity>>
-
+ 
     @Insert
     abstract suspend fun insertBox(box: BoxEntity): Long
-
+ 
     @Update
     abstract suspend fun updateBox(box: BoxEntity)
-
+ 
     @Query("DELETE FROM boxes WHERE id = :boxId")
     abstract suspend fun deleteBoxById(boxId: Long)
-
+ 
     @Query("DELETE FROM boxes WHERE noteId = :noteId")
     abstract suspend fun deleteBoxesForNote(noteId: Long)
-
+ 
     // Strokes
     @Query("SELECT * FROM strokes WHERE boxId = :boxId")
     abstract fun observeStrokes(boxId: Long): Flow<List<StrokeEntity>>
-
+ 
     @Insert
     abstract suspend fun insertStroke(stroke: StrokeEntity): Long
-
+ 
     @Query("DELETE FROM strokes WHERE boxId = :boxId")
     abstract suspend fun deleteStrokesForBox(boxId: Long)
-
+ 
     @Query("DELETE FROM strokes WHERE boxId IN (SELECT id FROM boxes WHERE noteId = :noteId)")
     abstract suspend fun deleteStrokesForNote(noteId: Long)
-
+ 
     // Full deletion. Each runs in one transaction, so nothing is left half-deleted.
     @Transaction
     open suspend fun deleteBoxCompletely(boxId: Long) {
         deleteStrokesForBox(boxId)
         deleteBoxById(boxId)
     }
-
+ 
     // Strokes go first because they are found through the boxes.
     @Transaction
     open suspend fun deleteNoteCompletely(noteId: Long) {
@@ -182,7 +173,7 @@ abstract class NoteDao {
         deleteNoteById(noteId)
     }
 }
-
+ 
 // Adds the boxes table without deleting existing notes
 val MIGRATION_1_2 = object : Migration(1, 2) {
     override fun migrate(db: SupportSQLiteDatabase) {
@@ -198,7 +189,7 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
         )
     }
 }
-
+ 
 // Adds pages and strokes, and moves each existing note body into page 0
 val MIGRATION_2_3 = object : Migration(2, 3) {
     override fun migrate(db: SupportSQLiteDatabase) {
@@ -222,7 +213,7 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
         )
     }
 }
-
+ 
 @Database(
     entities = [NoteEntity::class, PageEntity::class, BoxEntity::class, StrokeEntity::class],
     version = 3,
@@ -230,24 +221,30 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
-
-    // Deletes a note and its content, then shrinks the database file so
-    // the removed data is not left behind.
+ 
+    // Deletes a note and all its content, then shrinks the database file
+    // so the removed data is not left behind on disk.
     suspend fun deleteNote(noteId: Long) = withContext(Dispatchers.IO) {
         noteDao().deleteNoteCompletely(noteId)
         compactStorage()
     }
-
+ 
+    // VACUUM can fail while other connections are busy. The rows are
+    // already deleted at this point, so a failed shrink is logged and ignored.
     fun compactStorage() {
-        val db = openHelper.writableDatabase
-        db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
-        db.execSQL("VACUUM")
+        try {
+            val db = openHelper.writableDatabase
+            db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+            db.execSQL("VACUUM")
+        } catch (e: Exception) {
+            android.util.Log.w("AppDatabase", "Storage compaction skipped", e)
+        }
     }
-
+ 
     companion object {
         @Volatile
         private var instance: AppDatabase? = null
-
+ 
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
