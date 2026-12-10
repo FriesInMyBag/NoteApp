@@ -12,10 +12,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,7 +40,7 @@ fun BoardScreen(
                 contentColor = White,
                 shape = RoundedCornerShape(20.dp)
             ) {
-                Text("+", style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
+                Text("+", fontSize = 26.sp)
             }
         }
     ) { padding ->
@@ -147,7 +147,7 @@ private fun StickyNoteCard(
                     text = title,
                     color = White,
                     fontSize = 16.sp,
-                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                    fontFamily = FontFamily.Serif,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -158,7 +158,7 @@ private fun StickyNoteCard(
                 text = firstPage.take(200),
                 color = Black,
                 fontSize = 14.sp,
-                fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                fontFamily = FontFamily.Serif,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -179,5 +179,14 @@ private fun StickyNoteCard(
                         onResize(drag.x / density, drag.y / density)
                     }
                 },
-            contentAlignment =
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                Modifier
+                    .size(10.dp)
+                    .background(Orange, CircleShape)
+            )
+        }
+    }
+}
  
