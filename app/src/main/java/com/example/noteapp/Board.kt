@@ -40,7 +40,7 @@ fun BoardScreen(
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
 
-    Scaffold(
+        Scaffold(
         topBar = {
             TopAppBar(
                 title = {
@@ -50,7 +50,9 @@ fun BoardScreen(
                         modifier = Modifier.height(36.dp)
                     )
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = White)
+            )
+        },
         containerColor = White,
         floatingActionButton = {
             FloatingActionButton(
