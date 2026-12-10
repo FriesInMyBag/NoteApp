@@ -3,7 +3,7 @@
 
     <application
         android:label="NoteApp"
-        android:theme="@android:style/Theme.Material.Light.NoDarkActionBar">
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
         <activity
             android:name=".MainActivity"
