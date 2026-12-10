@@ -103,6 +103,28 @@ abstract class NoteDao {
     @Query("DELETE FROM pages WHERE noteId = :noteId")
     abstract suspend fun deletePagesForNote(noteId: Long)
 
+        // Extra page helpers
+    @Query("SELECT * FROM pages WHERE pageIndex = 0")
+    abstract fun observeFirstPages(): Flow<List<PageEntity>>
+
+    @Update
+    abstract suspend fun updatePage(page: PageEntity)
+
+    @Query("SELECT COUNT(*) FROM pages WHERE noteId = :noteId")
+    abstract suspend fun pageCount(noteId: Long): Int
+
+    @Query("UPDATE notes SET updatedAt = :time WHERE id = :noteId")
+    abstract suspend fun touchNote(noteId: Long, time: Long)
+
+    // Adds a blank page at the end. Returns false if the note is already at the limit.
+    @Transaction
+    open suspend fun addPage(noteId: Long): Boolean {
+        val count = pageCount(noteId)
+        if (count >= MAX_PAGES_PER_NOTE) return false
+        insertPages(listOf(PageEntity(noteId = noteId, pageIndex = count)))
+        return true
+    }
+
     // Replaces all pages of a note in one transaction.
     @Transaction
     open suspend fun replacePages(noteId: Long, texts: List<String>) {
