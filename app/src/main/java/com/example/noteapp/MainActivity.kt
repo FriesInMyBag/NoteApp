@@ -101,6 +101,8 @@ fun DottedBackground(content: @Composable BoxScope.() -> Unit) {
 @Composable
 fun NoteListScreen(dao: NoteDao, onOpen: (Long) -> Unit, onNew: () -> Unit) {
     val notes by dao.observeAll().collectAsState(initial = emptyList())
+    val scope = rememberCoroutineScope()
+    var pendingDelete by remember { mutableStateOf<NoteEntity?>(null) }
 
     DottedBackground {
         Column(Modifier.fillMaxSize().padding(20.dp)) {
@@ -138,6 +140,17 @@ fun NoteListScreen(dao: NoteDao, onOpen: (Long) -> Unit, onNew: () -> Unit) {
                                 color = Color.DarkGray,
                                 maxLines = 2
                             )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "Delete",
+                                color = Orange,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .align(Alignment.End)
+                                    .clickable { pendingDelete = note }
+                                    .padding(4.dp)
+                            )
                         }
                     }
                 }
@@ -157,6 +170,38 @@ fun NoteListScreen(dao: NoteDao, onOpen: (Long) -> Unit, onNew: () -> Unit) {
         ) {
             Text("+", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
         }
+    }
+
+    // Confirmation before a note is permanently deleted
+    pendingDelete?.let { note ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = Color.White,
+            title = {
+                Text("Delete note?", fontWeight = FontWeight.Bold, color = Orange)
+            },
+            text = {
+                Text("\"${note.title.ifBlank { "Untitled" }}\" and all its boxes will be permanently deleted.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = note.id
+                    pendingDelete = null
+                    scope.launch {
+                        dao.deleteBoxesForNote(id)
+                        dao.deleteNoteById(id)
+                    }
+                }) {
+                    Text("Delete", color = Orange, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel", color = Color.DarkGray)
+                }
+            }
+        )
     }
 }
 
@@ -393,4 +438,3 @@ fun BoxItem(
         )
     }
 }
- 
