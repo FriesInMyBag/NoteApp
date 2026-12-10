@@ -51,10 +51,10 @@ fun NoteAppTheme(content: @Composable () -> Unit) {
             background = Color.White,
             surface = Color.White
         ),
-        typography = Typography(defaultFontFamily = FontFamily.Serif),
         content = content
     )
 }
+
 
 @Composable
 fun NoteApp(dao: NoteDao) {
