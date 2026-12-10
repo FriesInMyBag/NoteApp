@@ -1,174 +1,153 @@
 package com.example.noteapp
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun EditorScreen(
-    note: StickyNote,
-    onUpdate: (StickyNote) -> Unit,
-    onDelete: () -> Unit,
-    onBack: () -> Unit
-) {
-    var draft by remember { mutableStateOf(note) }
-    val latest by rememberUpdatedState(draft)
-    var confirmDelete by remember { mutableStateOf(false) }
+fun EditorScreen(noteId: String, notes: SnapshotStateList<Note>, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val index = notes.indexOfFirst { it.id == noteId }
+    if (index < 0) {
+        LaunchedEffect(Unit) { onBack() }
+        return
+    }
+    val note = notes[index]
+    val pagerState = rememberPagerState(pageCount = { note.pages.size })
+    var showDelete by remember { mutableStateOf(false) }
+    var jumpTo by remember { mutableStateOf<Int?>(null) }
 
-    // Save 600 ms after the last change, so typing doesn't write on every key
-    LaunchedEffect(draft) {
-        if (draft == note) return@LaunchedEffect
+    fun setPages(newPages: List<String>) {
+        val i = notes.indexOfFirst { it.id == noteId }
+        if (i >= 0) notes[i] = notes[i].copy(pages = newPages)
+    }
+
+    // Debounced auto-save: restarts on every change and writes 600 ms after the last one
+    LaunchedEffect(note.pages) {
         delay(600)
-        onUpdate(draft)
+        NoteRepository.save(context, note)
     }
 
-    // Save any unsaved changes when leaving the editor
-    DisposableEffect(note.id) {
-        onDispose { onUpdate(latest) }
-    }
-
-    BackHandler { onBack() }
-
-    fun setPage(index: Int, text: String) {
-        val pages = draft.pages.toMutableList()
-        pages[index] = text
-        draft = draft.copy(pages = pages)
-    }
-
-    Scaffold(
-        topBar = {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Orange)
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = onBack) {
-                    Text("Back", color = Color.Black, fontFamily = FontFamily.Serif)
-                }
-                OutlinedTextField(
-                    value = draft.title,
-                    onValueChange = { draft = draft.copy(title = it.take(60)) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    textStyle = TextStyle(
-                        color = Color.Black,
-                        fontFamily = FontFamily.Serif,
-                        fontSize = 16.sp
-                    ),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color.Black,
-                        unfocusedBorderColor = Color.Black,
-                        focusedContainerColor = Color.White,
-                        unfocusedContainerColor = Color.White,
-                        cursorColor = Color.Black
-                    )
-                )
-                TextButton(onClick = { confirmDelete = true }) {
-                    Text("Delete", color = Color.Black, fontFamily = FontFamily.Serif)
-                }
-            }
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
-        ) {
-            itemsIndexed(draft.pages) { index, page ->
-                Column(Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Page ${index + 1}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.Black
-                    )
-                    OutlinedTextField(
-                        value = page,
-                        onValueChange = { setPage(index, it.take(MAX_CHARS)) },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 6,
-                        textStyle = TextStyle(
-                            color = Color.Black,
-                            fontFamily = FontFamily.Serif,
-                            fontSize = 16.sp
-                        ),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Orange,
-                            unfocusedBorderColor = Orange,
-                            cursorColor = Color.Black
-                        )
-                    )
-                    Text(
-                        text = "${page.length} / $MAX_CHARS",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.Black,
-                        modifier = Modifier.align(Alignment.End)
-                    )
-                }
-            }
-
-            item {
-                Column(
-                    Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "${draft.pages.size} / $MAX_PAGES pages",
-                        color = Color.Black,
-                        fontFamily = FontFamily.Serif
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = { draft = draft.copy(pages = draft.pages + "") },
-                        enabled = draft.pages.size < MAX_PAGES,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Orange,
-                            contentColor = Color.Black
-                        )
-                    ) {
-                        Text("Add page", fontFamily = FontFamily.Serif)
-                    }
-                }
-            }
+    // Turns to a newly added page once the pager knows about it
+    LaunchedEffect(jumpTo) {
+        jumpTo?.let {
+            pagerState.animateScrollToPage(it)
+            jumpTo = null
         }
     }
 
-    if (confirmDelete) {
+    // Save when leaving the editor (skipped if the note was deleted)
+    DisposableEffect(noteId) {
+        onDispose {
+            notes.find { it.id == noteId }?.let { NoteRepository.save(context, it) }
+        }
+    }
+
+    if (showDelete) {
         AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete note?", fontFamily = FontFamily.Serif) },
-            text = {
-                Text(
-                    "This permanently deletes this note and all of its pages from storage.",
-                    fontFamily = FontFamily.Serif
-                )
-            },
+            onDismissRequest = { showDelete = false },
+            title = { Text("Delete note?") },
+            text = { Text("This permanently deletes the note and all of its pages.") },
             confirmButton = {
-                TextButton(onClick = onDelete) {
-                    Text("Delete", color = Color.Black, fontFamily = FontFamily.Serif)
-                }
+                TextButton(onClick = {
+                    val i = notes.indexOfFirst { it.id == noteId }
+                    if (i >= 0) notes.removeAt(i)
+                    NoteRepository.delete(context, noteId)
+                    onBack()
+                }) { Text("Delete", color = Orange) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) {
-                    Text("Cancel", color = Color.Black, fontFamily = FontFamily.Serif)
-                }
+                TextButton(onClick = { showDelete = false }) { Text("Cancel") }
             }
         )
     }
-}
 
+    Scaffold(
+        containerColor = OrangeLight,
+        topBar = {
+            TopAppBar(
+                title = { Text("Page ${pagerState.currentPage + 1} of ${note.pages.size}") },
+                navigationIcon = {
+                    TextButton(onClick = onBack) { Text("Back", color = Orange) }
+                },
+                actions = {
+                    TextButton(onClick = { showDelete = true }) { Text("Delete", color = Orange) }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = White)
+            )
+        },
+        bottomBar = {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = {
+                        setPages(note.pages + "")
+                        jumpTo = note.pages.size
+                    },
+                    enabled = note.pages.size < MAX_PAGES,
+                    shape = RoundedCornerShape(20.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Orange, contentColor = White)
+                ) { Text("Add page") }
+
+                Text("${note.pages.size} / $MAX_PAGES pages")
+            }
+        }
+    ) { padding ->
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            pageSpacing = 16.dp
+        ) { page ->
+            OutlinedTextField(
+                value = note.pages[page],
+                onValueChange = { text ->
+                    if (text.length <= MAX_CHARS) {
+                        val latest = notes.find { it.id == noteId }?.pages ?: return@OutlinedTextField
+                        val updated = latest.toMutableList().also { it[page] = text }
+                        setPages(updated)
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+                shape = RoundedCornerShape(28.dp),
+                textStyle = TextStyle(
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 18.sp,
+                    lineHeight = 28.sp,
+                    color = Black
+                ),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = White,
+                    unfocusedContainerColor = White,
+                    focusedBorderColor = Orange,
+                    unfocusedBorderColor = Orange,
+                    cursorColor = Orange
+                ),
+                supportingText = {
+                    Text("${note.pages[page].length} / $MAX_CHARS characters")
+                }
+            )
+        }
+    }
+}
+ 
