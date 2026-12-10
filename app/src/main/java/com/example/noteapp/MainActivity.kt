@@ -39,9 +39,9 @@ val DotColor = Color(0xFFFFD9B0)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val dao = AppDatabase.get(this).noteDao()
+        val db = AppDatabase.get(this)
         setContent {
-            NoteAppTheme { NoteApp(dao) }
+            NoteAppTheme { NoteApp(db) }
         }
     }
 }
@@ -59,7 +59,8 @@ fun NoteAppTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-fun NoteApp(dao: NoteDao) {
+fun NoteApp(db: AppDatabase) {
+    val dao = db.noteDao()
     var editingId by remember { mutableStateOf<Long?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -69,8 +70,15 @@ fun NoteApp(dao: NoteDao) {
     } else {
         NoteListScreen(
             dao = dao,
+            db = db,
             onOpen = { editingId = it },
-            onNew = { scope.launch { editingId = dao.insert(NoteEntity()) } }
+            onNew = {
+                scope.launch {
+                    val newId = dao.insert(NoteEntity())
+                    dao.addPage(newId) // every new note starts with page 1
+                    editingId = newId
+                }
+            }
         )
     }
 }
@@ -99,8 +107,10 @@ fun DottedBackground(content: @Composable BoxScope.() -> Unit) {
 }
 
 @Composable
-fun NoteListScreen(dao: NoteDao, onOpen: (Long) -> Unit, onNew: () -> Unit) {
+fun NoteListScreen(dao: NoteDao, db: AppDatabase, onOpen: (Long) -> Unit, onNew: () -> Unit) {
     val notes by dao.observeAll().collectAsState(initial = emptyList())
+    val firstPages by dao.observeFirstPages().collectAsState(initial = emptyList())
+    val previews = firstPages.associate { it.noteId to it.body }
     val scope = rememberCoroutineScope()
     var pendingDelete by remember { mutableStateOf<NoteEntity?>(null) }
 
@@ -136,7 +146,7 @@ fun NoteListScreen(dao: NoteDao, onOpen: (Long) -> Unit, onNew: () -> Unit) {
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                note.body.ifBlank { "No text yet" },
+                                (previews[note.id] ?: "").ifBlank { "No text yet" },
                                 color = Color.DarkGray,
                                 maxLines = 2
                             )
@@ -182,16 +192,13 @@ fun NoteListScreen(dao: NoteDao, onOpen: (Long) -> Unit, onNew: () -> Unit) {
                 Text("Delete note?", fontWeight = FontWeight.Bold, color = Orange)
             },
             text = {
-                Text("\"${note.title.ifBlank { "Untitled" }}\" and all its boxes will be permanently deleted.")
+                Text("\"${note.title.ifBlank { "Untitled" }}\" and all its pages and boxes will be permanently deleted.")
             },
             confirmButton = {
                 TextButton(onClick = {
                     val id = note.id
                     pendingDelete = null
-                    scope.launch {
-                        dao.deleteBoxesForNote(id)
-                        dao.deleteNoteById(id)
-                    }
+                    scope.launch { db.deleteNote(id) }
                 }) {
                     Text("Delete", color = Orange, fontWeight = FontWeight.Bold)
                 }
@@ -203,31 +210,42 @@ fun NoteListScreen(dao: NoteDao, onOpen: (Long) -> Unit, onNew: () -> Unit) {
             }
         )
     }
-}
+} 
 
 @Composable
 fun EditorScreen(dao: NoteDao, noteId: Long, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
     var loaded by remember { mutableStateOf(false) }
+    var pageIndex by remember { mutableIntStateOf(0) }
     val boxes by dao.observeBoxes(noteId).collectAsState(initial = emptyList())
+    val pages by dao.observePages(noteId).collectAsState(initial = emptyList())
+
+    val pageCount = pages.size
+    val currentIndex = pageIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+    val page = pages.getOrNull(currentIndex)
+
+    // Text of the page on screen. Reset whenever the page changes.
+    var text by remember(page?.id) { mutableStateOf(page?.body ?: "") }
 
     BackHandler(onBack = onClose)
 
     LaunchedEffect(noteId) {
-        dao.getById(noteId)?.let {
-            title = it.title
-            body = it.body
-        }
+        dao.getById(noteId)?.let { title = it.title }
         loaded = true
     }
 
-    LaunchedEffect(title, body) {
+    LaunchedEffect(title) {
         if (loaded) {
-            dao.update(
-                NoteEntity(id = noteId, title = title, body = body, updatedAt = System.currentTimeMillis())
-            )
+            dao.update(NoteEntity(id = noteId, title = title, updatedAt = System.currentTimeMillis()))
+        }
+    }
+
+    // Saves page text. LaunchedEffect restarts on each change, so only the latest text is written.
+    LaunchedEffect(text) {
+        if (page != null && text != page.body) {
+            dao.updatePage(page.copy(body = text))
+            dao.touchNote(noteId, System.currentTimeMillis())
         }
     }
 
@@ -266,7 +284,7 @@ fun EditorScreen(dao: NoteDao, noteId: Long, onClose: () -> Unit) {
             Spacer(Modifier.height(8.dp))
 
             Text(
-                "${body.length} / $MAX_CHARS",
+                "${text.length} / $MAX_CHARS",
                 color = Color.Gray,
                 fontSize = 12.sp,
                 modifier = Modifier.align(Alignment.End)
@@ -284,8 +302,8 @@ fun EditorScreen(dao: NoteDao, noteId: Long, onClose: () -> Unit) {
                     .border(BorderStroke(1.dp, Orange), pageShape)
             ) {
                 BasicTextField(
-                    value = body,
-                    onValueChange = { if (it.length <= MAX_CHARS) body = it },
+                    value = text,
+                    onValueChange = { if (page != null && it.length <= MAX_CHARS) text = it },
                     textStyle = TextStyle(
                         fontFamily = FontFamily.Serif,
                         fontSize = 18.sp,
@@ -302,14 +320,39 @@ fun EditorScreen(dao: NoteDao, noteId: Long, onClose: () -> Unit) {
                     BoxItem(
                         box = box,
                         onSave = { updated -> scope.launch { dao.updateBox(updated) } },
-                        onDelete = { scope.launch { dao.deleteBox(box) } }
+                        onDelete = { scope.launch { dao.deleteBoxCompletely(box.id) } }
                     )
                 }
             }
 
             Spacer(Modifier.height(12.dp))
 
-            // "+ Box" button adds a new box to the page
+            // Page navigation: < Page x / y >, and + Page on the right
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OrangePill("<", enabled = currentIndex > 0) { pageIndex = currentIndex - 1 }
+                    Text(
+                        "Page ${currentIndex + 1} / ${pageCount.coerceAtLeast(1)}",
+                        color = Orange,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    )
+                    OrangePill(">", enabled = currentIndex < pageCount - 1) { pageIndex = currentIndex + 1 }
+                }
+                OrangePill("+ Page", enabled = pageCount < MAX_PAGES_PER_NOTE) {
+                    scope.launch {
+                        if (dao.addPage(noteId)) pageIndex = pageCount
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // "+ Box" button adds a new box to the note
             Box(
                 modifier = Modifier
                     .align(Alignment.End)
@@ -331,6 +374,19 @@ fun EditorScreen(dao: NoteDao, noteId: Long, onClose: () -> Unit) {
                 Text("+ Box", color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
+    }
+}
+
+@Composable
+fun OrangePill(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (enabled) Orange else Color.LightGray)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Text(label, color = Color.White, fontWeight = FontWeight.Bold)
     }
 }
 
