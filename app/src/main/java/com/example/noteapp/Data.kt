@@ -2,6 +2,8 @@ package com.example.noteapp
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 const val MAX_CHARS = 10_000
@@ -14,8 +16,21 @@ data class NoteEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+// A box sits on a note's page. x, y, width and height are in dp.
+@Entity(tableName = "boxes")
+data class BoxEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val noteId: Long,
+    val x: Float = 40f,
+    val y: Float = 40f,
+    val width: Float = 220f,
+    val height: Float = 140f,
+    val text: String = ""
+)
+
 @Dao
 interface NoteDao {
+    // Notes
     @Query("SELECT * FROM notes ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<NoteEntity>>
 
@@ -27,9 +42,38 @@ interface NoteDao {
 
     @Update
     suspend fun update(note: NoteEntity)
+
+    // Boxes
+    @Query("SELECT * FROM boxes WHERE noteId = :noteId")
+    fun observeBoxes(noteId: Long): Flow<List<BoxEntity>>
+
+    @Insert
+    suspend fun insertBox(box: BoxEntity): Long
+
+    @Update
+    suspend fun updateBox(box: BoxEntity)
+
+    @Delete
+    suspend fun deleteBox(box: BoxEntity)
 }
 
-@Database(entities = [NoteEntity::class], version = 1, exportSchema = false)
+// Adds the boxes table without deleting existing notes
+val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `boxes` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`noteId` INTEGER NOT NULL, " +
+                "`x` REAL NOT NULL, " +
+                "`y` REAL NOT NULL, " +
+                "`width` REAL NOT NULL, " +
+                "`height` REAL NOT NULL, " +
+                "`text` TEXT NOT NULL)"
+        )
+    }
+}
+
+@Database(entities = [NoteEntity::class, BoxEntity::class], version = 2, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
 
@@ -43,8 +87,10 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "notes.db"
-                ).build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
     }
 }
- 
