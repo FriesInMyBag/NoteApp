@@ -1,1 +1,1 @@
-# NoteApp
+# Personal app for notes. 
