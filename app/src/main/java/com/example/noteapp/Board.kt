@@ -1,12 +1,28 @@
 package com.example.noteapp
 
-import androidx.compose.foundation.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -15,20 +31,23 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.height
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.TopAppBar
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.dp
-import com.example.noteapp.R
 
+const val BOARD_W = 3000f
+const val BOARD_H = 4000f
 
+private const val DOT_SPACING_DP = 40f
+private const val DOT_RADIUS_DP = 3f
+private const val MIN_NOTE_W = 160f
+private const val MAX_NOTE_W = 900f
+private const val MIN_NOTE_H = 160f
+private const val MAX_NOTE_H = 1200f
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BoardScreen(
     notes: SnapshotStateList<Note>,
@@ -40,14 +59,14 @@ fun BoardScreen(
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
 
-        Scaffold(
+    Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Image(
                         painter = painterResource(id = R.drawable.logo),
                         contentDescription = "NoteApp logo",
-                        modifier = Modifier.height(36.dp)
+                        modifier = Modifier.size(width = 120.dp, height = 36.dp)
                     )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = White)
@@ -90,8 +109,8 @@ fun BoardScreen(
                         onResize = { dw, dh ->
                             updateNote(notes, note.id) {
                                 it.copy(
-                                    width = (it.width + dw).coerceIn(160f, 900f),
-                                    height = (it.height + dh).coerceIn(160f, 1200f)
+                                    width = (it.width + dw).coerceIn(MIN_NOTE_W, MAX_NOTE_W),
+                                    height = (it.height + dh).coerceIn(MIN_NOTE_H, MAX_NOTE_H)
                                 )
                             }
                         },
@@ -106,24 +125,19 @@ fun BoardScreen(
     }
 }
 
-private fun updateNote(notes: SnapshotStateList<Note>, id: String, transform: (Note) -> Note) {
-    val i = notes.indexOfFirst { it.id == id }
-    if (i >= 0) notes[i] = transform(notes[i])
-}
-
 @Composable
 private fun DotBackground() {
-    Canvas(Modifier.matchParentSize()) {
-        val step = 60.dp.toPx()
-        val radius = 3.dp.toPx()
-        var y = step / 2
-        while (y < size.height) {
-            var x = step / 2
-            while (x < size.width) {
-                drawCircle(Orange, radius = radius, center = Offset(x, y))
-                x += step
+    Canvas(Modifier.fillMaxSize()) {
+        val spacing = DOT_SPACING_DP.dp.toPx()
+        val radius = DOT_RADIUS_DP.dp.toPx()
+        var x = spacing / 2f
+        while (x < size.width) {
+            var y = spacing / 2f
+            while (y < size.height) {
+                drawCircle(color = Orange, radius = radius, center = Offset(x, y))
+                y += spacing
             }
-            y += step
+            x += spacing
         }
     }
 }
@@ -137,77 +151,62 @@ private fun StickyNoteCard(
     onDragEnd: () -> Unit,
     onOpen: () -> Unit
 ) {
-    val shape = RoundedCornerShape(24.dp)
-    val firstPage = note.pages.firstOrNull().orEmpty()
-    val title = firstPage.lineSequence().firstOrNull()?.take(30)?.ifBlank { "Untitled" } ?: "Untitled"
+    val shape = RoundedCornerShape(20.dp)
 
     Box(
         Modifier
-            .offset(note.x.dp, note.y.dp)
-            .size(note.width.dp, note.height.dp)
-            .shadow(8.dp, shape)
+            .offset(x = note.x.dp, y = note.y.dp)
+            .size(width = note.width.dp, height = note.height.dp)
+            .shadow(4.dp, shape)
             .clip(shape)
             .background(White)
-            .border(2.dp, Orange, shape)
-    ) {
-        Column(Modifier.fillMaxSize()) {
-            // Header: drag this bar to move the note
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Orange)
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .pointerInput(Unit) {
-                        detectDragGestures(onDragEnd = { onDragEnd() }) { change, drag ->
-                            change.consume()
-                            onMove(drag.x / density, drag.y / density)
-                        }
+            .border(1.dp, Orange, shape)
+            .clickable(onClick = onOpen)
+            .pointerInput(note.id) {
+                detectDragGestures(
+                    onDragEnd = onDragEnd,
+                    onDrag = { change, drag ->
+                        change.consume()
+                        onMove(drag.x / density, drag.y / density)
                     }
-            ) {
-                Text(
-                    text = title,
-                    color = White,
-                    fontSize = 16.sp,
-                    fontFamily = FontFamily.Serif,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
                 )
             }
+    ) {
+        Text(
+            text = note.pages.firstOrNull().orEmpty(),
+            color = Black,
+            fontFamily = FontFamily.Serif,
+            fontSize = 16.sp,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(14.dp)
+        )
 
-            // Body: tap to open the book editor
-            Text(
-                text = firstPage.take(200),
-                color = Black,
-                fontSize = 14.sp,
-                fontFamily = FontFamily.Serif,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpen)
-                    .padding(14.dp),
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        // Resize handle, bottom-right corner
+        // Resize handle in the bottom-right corner
         Box(
             Modifier
                 .align(Alignment.BottomEnd)
-                .size(30.dp)
-                .pointerInput(Unit) {
-                    detectDragGestures(onDragEnd = { onDragEnd() }) { change, drag ->
-                        change.consume()
-                        onResize(drag.x / density, drag.y / density)
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                Modifier
-                    .size(10.dp)
-                    .background(Orange, CircleShape)
-            )
-        }
+                .size(28.dp)
+                .pointerInput(note.id) {
+                    detectDragGestures(
+                        onDragEnd = onDragEnd,
+                        onDrag = { change, drag ->
+                            change.consume()
+                            onResize(drag.x / density, drag.y / density)
+                        }
+                    )
+                }
+        )
+    }
+}
+
+private fun updateNote(
+    notes: SnapshotStateList<Note>,
+    id: String,
+    transform: (Note) -> Note
+) {
+    val index = notes.indexOfFirst { it.id == id }
+    if (index >= 0) {
+        notes[index] = transform(notes[index])
     }
 }
  
