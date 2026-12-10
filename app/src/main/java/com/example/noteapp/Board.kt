@@ -41,6 +41,16 @@ fun BoardScreen(
     val vScroll = rememberScrollState()
 
     Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Image(
+                        painter = painterResource(id = R.drawable.logo),
+                        contentDescription = "NoteApp logo",
+                        modifier = Modifier.height(36.dp)
+                    )
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
         containerColor = White,
         floatingActionButton = {
             FloatingActionButton(
