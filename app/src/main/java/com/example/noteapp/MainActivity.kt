@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,6 +24,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -54,7 +57,6 @@ fun NoteAppTheme(content: @Composable () -> Unit) {
         content = content
     )
 }
-
 
 @Composable
 fun NoteApp(dao: NoteDao) {
@@ -160,11 +162,12 @@ fun NoteListScreen(dao: NoteDao, onOpen: (Long) -> Unit, onNew: () -> Unit) {
 
 @Composable
 fun EditorScreen(dao: NoteDao, noteId: Long, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
     var loaded by remember { mutableStateOf(false) }
+    val boxes by dao.observeBoxes(noteId).collectAsState(initial = emptyList())
 
-    // Android's back button also returns to the list
     BackHandler(onBack = onClose)
 
     LaunchedEffect(noteId) {
@@ -175,7 +178,6 @@ fun EditorScreen(dao: NoteDao, noteId: Long, onClose: () -> Unit) {
         loaded = true
     }
 
-    // Save every time the title or text changes
     LaunchedEffect(title, body) {
         if (loaded) {
             dao.update(
@@ -183,6 +185,8 @@ fun EditorScreen(dao: NoteDao, noteId: Long, onClose: () -> Unit) {
             )
         }
     }
+
+    val pageShape = RoundedCornerShape(28.dp)
 
     DottedBackground {
         Column(Modifier.fillMaxSize().padding(20.dp)) {
@@ -225,24 +229,168 @@ fun EditorScreen(dao: NoteDao, noteId: Long, onClose: () -> Unit) {
 
             Spacer(Modifier.height(8.dp))
 
-            // The white, rounded "page"
+            // The white, rounded page. Boxes sit on top of the text.
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(pageShape)
+                    .background(Color.White)
+                    .border(BorderStroke(1.dp, Orange), pageShape)
+            ) {
+                BasicTextField(
+                    value = body,
+                    onValueChange = { if (it.length <= MAX_CHARS) body = it },
+                    textStyle = TextStyle(
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 18.sp,
+                        lineHeight = 27.sp,
+                        color = Color.Black
+                    ),
+                    cursorBrush = SolidColor(Orange),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(20.dp)
+                )
+
+                boxes.forEach { box ->
+                    BoxItem(
+                        box = box,
+                        onSave = { updated -> scope.launch { dao.updateBox(updated) } },
+                        onDelete = { scope.launch { dao.deleteBox(box) } }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // "+ Box" button adds a new box to the page
+            Box(
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .clip(RoundedCornerShape(50))
+                    .background(Orange)
+                    .clickable {
+                        scope.launch {
+                            dao.insertBox(
+                                BoxEntity(
+                                    noteId = noteId,
+                                    x = 30f + boxes.size * 16f,
+                                    y = 60f + boxes.size * 16f
+                                )
+                            )
+                        }
+                    }
+                    .padding(horizontal = 22.dp, vertical = 12.dp)
+            ) {
+                Text("+ Box", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun BoxItem(
+    box: BoxEntity,
+    onSave: (BoxEntity) -> Unit,
+    onDelete: () -> Unit
+) {
+    val density = LocalDensity.current.density
+
+    var x by remember(box.id) { mutableFloatStateOf(box.x) }
+    var y by remember(box.id) { mutableFloatStateOf(box.y) }
+    var w by remember(box.id) { mutableFloatStateOf(box.width) }
+    var h by remember(box.id) { mutableFloatStateOf(box.height) }
+    var text by remember(box.id) { mutableStateOf(box.text) }
+
+    fun save() {
+        onSave(box.copy(x = x, y = y, width = w, height = h, text = text))
+    }
+
+    // Save the box text whenever it changes
+    LaunchedEffect(text) {
+        if (text != box.text) save()
+    }
+
+    val boxShape = RoundedCornerShape(24.dp)
+
+    Box(
+        modifier = Modifier
+            .offset(x.dp, y.dp)
+            .size(w.dp, h.dp)
+            .clip(boxShape)
+            .background(Color.White)
+            .border(BorderStroke(1.5.dp, Orange), boxShape)
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            // Top strip: drag it to move the box
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(32.dp)
+                    .background(Orange.copy(alpha = 0.12f))
+                    .pointerInput(box.id) {
+                        detectDragGestures(
+                            onDragEnd = { save() }
+                        ) { _, drag ->
+                            x = (x + drag.x / density).coerceAtLeast(0f)
+                            y = (y + drag.y / density).coerceAtLeast(0f)
+                        }
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    "  Move",
+                    color = Orange,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(start = 6.dp)
+                )
+                Text(
+                    "Delete  ",
+                    color = Orange,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .clickable(onClick = onDelete)
+                )
+            }
+
+            // Text area inside the box
             BasicTextField(
-                value = body,
-                onValueChange = { if (it.length <= MAX_CHARS) body = it },
+                value = text,
+                onValueChange = { text = it },
                 textStyle = TextStyle(
                     fontFamily = FontFamily.Serif,
-                    fontSize = 18.sp,
-                    lineHeight = 27.sp,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
                     color = Color.Black
                 ),
                 cursorBrush = SolidColor(Orange),
                 modifier = Modifier
-                    .weight(1f)
                     .fillMaxWidth()
-                    .background(Color.White, RoundedCornerShape(28.dp))
-                    .border(BorderStroke(1.dp, Orange), RoundedCornerShape(28.dp))
-                    .padding(20.dp)
+                    .weight(1f)
+                    .padding(12.dp)
             )
         }
+
+        // Orange corner dot: drag it to resize the box
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(4.dp)
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(Orange)
+                .pointerInput(box.id) {
+                    detectDragGestures(
+                        onDragEnd = { save() }
+                    ) { _, drag ->
+                        w = (w + drag.x / density).coerceAtLeast(120f)
+                        h = (h + drag.y / density).coerceAtLeast(90f)
+                    }
+                }
+        )
     }
 }
+ 
