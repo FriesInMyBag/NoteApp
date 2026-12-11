@@ -11,46 +11,45 @@ const val MAX_CHARS = 10_000
 const val BOARD_W = 3000f
 const val BOARD_H = 4000f
 
-// x, y, width, height are in dp on the board
 data class Note(
     val id: String = UUID.randomUUID().toString(),
     val pages: List<String> = listOf(""),
     val x: Float = 200f,
     val y: Float = 200f,
-    val width: Float = 260f,
-    val height: Float = 260f
+    val width: Float = 320f,
+    val height: Float = 320f
 )
 
 object NoteRepository {
 
     private fun dir(context: Context): File =
-        File(context.filesDir, "notes").apply { mkdirs() }
+        File(context.filesDir, "notes").apply { if (!exists()) mkdirs() }
 
     fun loadAll(context: Context): List<Note> =
         dir(context).listFiles { f -> f.extension == "json" }
-            ?.mapNotNull { runCatching { fromJson(it.readText()) }.getOrNull() }
+            ?.mapNotNull { file ->
+                runCatching { fromJson(JSONObject(file.readText())) }.getOrNull()
+            }
             ?: emptyList()
 
     fun save(context: Context, note: Note) {
-        File(dir(context), "${note.id}.json").writeText(toJson(note))
+        File(dir(context), "${note.id}.json").writeText(toJson(note).toString())
     }
 
-    // Removes the file completely from storage
     fun delete(context: Context, id: String) {
         File(dir(context), "$id.json").delete()
     }
 
-    private fun toJson(n: Note): String = JSONObject().apply {
-        put("id", n.id)
-        put("x", n.x.toDouble())
-        put("y", n.y.toDouble())
-        put("width", n.width.toDouble())
-        put("height", n.height.toDouble())
-        put("pages", JSONArray(n.pages))
-    }.toString()
+    private fun toJson(note: Note): JSONObject = JSONObject().apply {
+        put("id", note.id)
+        put("pages", JSONArray(note.pages))
+        put("x", note.x.toDouble())
+        put("y", note.y.toDouble())
+        put("width", note.width.toDouble())
+        put("height", note.height.toDouble())
+    }
 
-    private fun fromJson(s: String): Note {
-        val o = JSONObject(s)
+    private fun fromJson(o: JSONObject): Note {
         val arr = o.getJSONArray("pages")
         return Note(
             id = o.getString("id"),
